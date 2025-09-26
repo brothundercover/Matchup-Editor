@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Matchup Editor (Web)</title>
+<style>
+  .main {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 30px;             /* smaller gap so they’re closer */
+    justify-content: center;
+  }
+
+.chart {
+  flex: 0 0 auto;
+  min-width: 600px;
+  display: flex;
+  justify-content: center; /* centers canvas inside chart */
+}
+
+
+  .sidebar {
+    flex: 0 0 auto;        /* keep sidebar close */
+    min-width: 280px;
+    max-width: 320px;
+  }
+
+  canvas { border: 1px solid black; display: block; margin-bottom: 15px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 20px; margin-bottom: 15px; }
+  .group { border: 1px solid #ccc; padding: 10px; border-radius: 6px; }
+  .legend { margin-bottom: 20px; }
+  .help { padding: 10px; border: 1px solid #ccc; border-radius: 6px; background: #f9f9f9; }
+</style>
+</head>
+<body>
+<h2>Matchup Editor</h2>
+
+<div class="main">
+  <div class="chart">
+    <canvas id="grid"></canvas>
+    <div class="controls">
+      <div class="group">
+        <label>Row (Zombie):<br><select id="rowSelect"></select></label><br><br>
+        <label>Column (Plant):<br><select id="colSelect"></select></label><br><br>
+        <label>Fill color:<br><input id="fillSlider" type="range" min="0" max="15" value="0">
+        <span id="colorPreview" style="display:inline-block;width:40px;height:20px;border:1px solid #000;margin-left:8px;"></span></label>
+      </div>
+      <div class="group">
+        <button id="fillRow">Fill Row</button><br><br>
+        <button id="fillCol">Fill Column</button><br><br>
+        <button id="saveJson">Save JSON</button>
+        <input id="loadJson" type="file" accept=".json" style="display:inline-block;margin-left:6px">
+      </div>
+    </div>
+  </div>
+
+  <div class="sidebar">
+    <div class="legend">
+      <canvas id="legend" width="300" height="30"></canvas><br>
+      <span>Unfavored</span><span style="float:right">Favored</span>
+    </div>
+
+    <div class="help">
+      <h3>How to use</h3>
+      <ul>
+        <li><b>Left click</b> a cell to cycle its value through the colors (including white).</li>
+        <li><b>Right click</b> a cell to reset it to white.</li>
+        <li>Use the <b>slider</b> to pick a color (0 = white). Then press <b>Fill Row</b> or <b>Fill Column</b> to apply it.</li>
+        <li>The colors indicate how favorable the matchup is <b>for the zombie hero</b>.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------- CONFIG ---------- */
+const plants = [
+  "Cheroes-greenshadow.png.adapt.crop16x9.652w.png",
+  "Dheroes-wall-knight.png.adapt.crop16x9.652w.png",
+  "Eheroes-spudow.png.adapt.crop16x9.652w.png",
+  "Fheroes-grassknuckles.png.adapt.crop16x9.652w.png",
+  "Gheroes-rose.png.adapt.crop16x9.652w.png",
+  "HaaBetaCarrot.png",
+  "haeroes-solarflare.png.adapt.crop16x9.652w.png",
+  "hbheroes-chompzilla.png.adapt.crop16x9.652w.png",
+  "hceroes-citron.png.adapt.crop16x9.652w.png",
+  "hderoes-nightcap.png.adapt.crop16x9.652w.png",
+  "heeroes-captaincombustible.png.adapt.crop16x9.652w.png"
+];
+const zombies = [
+  "ieroes-superbrainz.png.adapt.crop16x9.652w.png",
+  "jheroes-impfinity.png.adapt.crop16x9.652w.png",
+  "kheroes-electricboogaloo.png.adapt.crop16x9.652w.png",
+  "maaheroes-professorbrainstorm.png.adapt.crop16x9.652w.png",
+  "maheroes-zmech.png.adapt.crop16x9.652w.png",
+  "MHugegantigus.png",
+  "nheroes-smash.png.adapt.crop16x9.652w.png",
+  "Pheroes-rustbolt.png.adapt.crop16x9.652w.png",
+  "Qheroes-brainfreeze.png.adapt.crop16x9.652w.png",
+  "Qiheroes-immorticia.png.adapt.crop16x9.652w.png",
+  "Sneptuna.png.adapt.crop16x9.652w.png"
+];
+
+const THUMB = 64, CELL = 40, GRAD_STEPS = 15;
+const GRADIENT = (function makeGradient(steps){
+  const toHex = n => n.toString(16).padStart(2,'0');
+  const colors = ["#ffffff"]; // index 0 = white
+  const mid = Math.floor(steps/2);
+  for(let i=0;i<mid;i++){
+    const t = i / Math.max(1, mid-1);
+    const r = 255, g = Math.floor(t*255);
+    colors.push(`#${toHex(r)}${toHex(g)}00`);
+  }
+  for(let i=0;i<steps-mid;i++){
+    const t = i / Math.max(1, steps-mid-1);
+    const r = Math.floor(255 - t*255), g = 255;
+    colors.push(`#${toHex(r)}${toHex(g)}00`);
+  }
+  return colors;
+})(GRAD_STEPS);
+
+/* ---------- STATE & DOM ---------- */
+const rows = zombies.length, cols = plants.length;
+let matrix = Array.from({length:rows}, ()=> Array(cols).fill(0));
+
+const grid = document.getElementById('grid');
+const ctx = grid.getContext('2d');
+grid.width = THUMB + cols*CELL;
+grid.height = THUMB + rows*CELL;
+
+const rowSelect = document.getElementById('rowSelect');
+const colSelect = document.getElementById('colSelect');
+const fillSlider = document.getElementById('fillSlider');
+const colorPreview = document.getElementById('colorPreview');
+const saveJsonBtn = document.getElementById('saveJson');
+const loadJsonInput = document.getElementById('loadJson');
+
+fillSlider.max = GRADIENT.length - 1;
+fillSlider.value = 0;
+colorPreview.style.background = GRADIENT[0];
+
+/* ---------- IMAGE LOADING ---------- */
+const images = {};
+function loadImage(name){
+  return new Promise(res=>{
+    const img = new Image();
+    img.onload = ()=>res({name,img});
+    img.onerror = ()=>res({name:null});
+    img.src = 'heroes images/' + name;
+  });
+}
+async function loadAll(){
+  const all = [...plants, ...zombies];
+  const results = await Promise.all(all.map(loadImage));
+  results.forEach(({name,img})=>{ if(img) images[name]=img; });
+  draw();
+}
+
+/* ---------- DRAW ---------- */
+function draw(){
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0,0,grid.width,grid.height);
+
+  // plant headers (top): center each thumb over column
+  plants.forEach((fn,j)=>{
+    const img = images[fn];
+    const cx = THUMB + j*CELL + CELL/2;
+    const cy = Math.floor(THUMB/2);
+    const dx = Math.floor(cx - THUMB/2);
+    const dy = Math.floor(cy - THUMB/2);
+    if(img) ctx.drawImage(img, dx, dy, THUMB, THUMB);
+  });
+
+  // zombie headers (left): center each thumb beside row
+  zombies.forEach((fn,i)=>{
+    const img = images[fn];
+    const cx = Math.floor(THUMB/2);
+    const cy = THUMB + i*CELL + CELL/2;
+    const dx = Math.floor(cx - THUMB/2);
+    const dy = Math.floor(cy - THUMB/2);
+    if(img) ctx.drawImage(img, dx, dy, THUMB, THUMB);
+  });
+
+  // cells
+  for(let i=0;i<rows;i++){
+    for(let j=0;j<cols;j++){
+      const val = matrix[i][j];
+      ctx.fillStyle = GRADIENT[val];
+      ctx.fillRect(THUMB + j*CELL, THUMB + i*CELL, CELL, CELL);
+      ctx.strokeStyle = '#000';
+      ctx.strokeRect(THUMB + j*CELL, THUMB + i*CELL, CELL, CELL);
+    }
+  }
+}
+
+/* ---------- INTERACTION ---------- */
+grid.addEventListener('click', e=>{
+  const rect = grid.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  if (x < THUMB || y < THUMB) return;
+  const j = Math.floor((x - THUMB) / CELL), i = Math.floor((y - THUMB) / CELL);
+  if (i<0||i>=rows||j<0||j>=cols) return;
+  matrix[i][j] = (matrix[i][j] + 1) % GRADIENT.length; // cycle
+  draw();
+});
+
+grid.addEventListener('contextmenu', e=>{
+  e.preventDefault();
+  const rect = grid.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  if (x < THUMB || y < THUMB) return;
+  const j = Math.floor((x - THUMB) / CELL), i = Math.floor((y - THUMB) / CELL);
+  if (i<0||i>=rows||j<0||j>=cols) return;
+  matrix[i][j] = 0; // reset to white
+  draw();
+});
+
+/* ---------- UI: dropdowns, slider, fill ---------- */
+zombies.forEach((fn,i)=>{
+  const o = document.createElement('option');
+  o.value = i;
+  o.textContent = `${i}: ${fn.includes('heroes-')?fn.split('heroes-').pop().split('.png')[0]:fn.split('.png')[0]}`;
+  rowSelect.appendChild(o);
+});
+plants.forEach((fn,j)=>{
+  const o = document.createElement('option');
+  o.value = j;
+  o.textContent = `${j}: ${fn.includes('heroes-')?fn.split('heroes-').pop().split('.png')[0]:fn.split('.png')[0]}`;
+  colSelect.appendChild(o);
+});
+
+fillSlider.addEventListener('input', ()=>{
+  colorPreview.style.background = GRADIENT[parseInt(fillSlider.value)];
+});
+
+document.getElementById('fillRow').addEventListener('click', ()=>{
+  const r = parseInt(rowSelect.value);
+  const v = parseInt(fillSlider.value);
+  if (!Number.isNaN(r)) {
+    for(let j=0;j<cols;j++) matrix[r][j]=v;
+    draw();
+  }
+});
+document.getElementById('fillCol').addEventListener('click', ()=>{
+  const c = parseInt(colSelect.value);
+  const v = parseInt(fillSlider.value);
+  if (!Number.isNaN(c)) {
+    for(let i=0;i<rows;i++) matrix[i][c]=v;
+    draw();
+  }
+});
+
+/* ---------- Save / Load JSON ---------- */
+saveJsonBtn.addEventListener('click', ()=>{
+  const data = { plants, zombies, matrix, grad_steps: GRAD_STEPS };
+  const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'matchups.json';
+  a.click();
+});
+loadJsonInput.addEventListener('change', e=>{
+  const f = e.target.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const parsed = JSON.parse(r.result);
+      if (parsed.matrix && parsed.matrix.length===rows && parsed.matrix[0].length===cols) {
+        matrix = parsed.matrix.map(row=>row.map(x=>parseInt(x)||0));
+        draw();
+      } else {
+        alert('Loaded JSON has wrong dimensions.');
+      }
+    } catch(err) {
+      alert('Invalid JSON file.');
+    }
+  };
+  r.readAsText(f);
+});
+
+/* ---------- Legend draw ---------- */
+(function drawLegend(){
+  const l = document.getElementById('legend');
+  const lc = l.getContext('2d');
+  const n = GRADIENT.length;
+  for(let i=0;i<n;i++){
+    lc.fillStyle = GRADIENT[i];
+    lc.fillRect(i*(l.width/n),0,l.width/n,l.height-6);
+  }
+})();
+
+/* ---------- Init ---------- */
+loadAll();
+</script>
+</body>
+</html>
